@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#8a3b22">
+<title>Cuaderno de paleografía</title>
+<style>
+:root{--bg:#f5f1e8;--card:#fffdf8;--ink:#2b241c;--mut:#776b5c;--line:#d9cfbd;--acc:#8a3b22;--view:#3a352e}
+@media(prefers-color-scheme:dark){:root{--bg:#1c1916;--card:#27231e;--ink:#eee6d8;--mut:#a89c8a;--line:#453e34;--acc:#e08a6a;--view:#0f0d0b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 11px}
+button{cursor:pointer}button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--card)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<style>header,.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px}h1{font:600 20px Georgia,serif;margin:0 auto 0 0}select{max-width:220px}#aviso{padding:0 12px;color:var(--mut);font-size:13px}</style>
+<header>
+  <h1>Cuaderno de paleografía</h1>
+  <select id="fotos" aria-label="Foto abierta"></select>
+  <label><input type="file" id="file" accept="image/*" hidden><button id="subir">Subir foto</button></label>
+  <button id="verAlf" aria-pressed="false">Mi alfabeto</button>
+  <button id="exportar">Respaldar</button>
+  <input type="file" id="rfile" accept=".json,application/json" hidden><button id="importar">Restaurar</button>
+</header>
+<div id="aviso" role="status">Cargando…</div>
+<main id="editor">
+  <div class="bar">
+    <button data-t="mover" aria-pressed="true">✋ Mover</button>
+    <button data-t="trazo" aria-pressed="false">✏️ Trazar letra</button>
+    <button data-t="sub" aria-pressed="false">〰️ Subrayar palabra</button>
+    <button id="menos" aria-label="Alejar">−</button><button id="mas" aria-label="Acercar">+</button><button id="ajustar">Ajustar</button>
+    <label><input type="checkbox" id="ver" checked> Ver marcas</label>
+  </div>
+  <style>#view{position:relative;height:65vh;margin:0 12px;background:var(--view);border-radius:10px;overflow:hidden;touch-action:none;cursor:grab}#stage{position:absolute;left:0;top:0;transform-origin:0 0}#stage img{display:block;max-width:none;user-select:none;-webkit-user-drag:none}#svg{position:absolute;left:0;top:0;overflow:visible}#vacio{position:absolute;inset:0;display:grid;place-items:center;color:#eee;text-align:center;padding:20px}</style>
+  <div id="view"><div id="stage"><img id="img" alt="Documento" hidden><svg id="svg"></svg></div><div id="vacio">Sube una foto de un acta para empezar.</div></div>
+  <style>#form{margin:8px 12px;padding:10px;background:var(--card);border:1px solid var(--acc);border-radius:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}#form input{flex:1;min-width:140px}.bar h2,.sec{font:600 16px Georgia,serif;margin:10px 12px 4px}#lista{list-style:none;margin:0;padding:0 12px 20px}#lista li{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}#lista li span{flex:1;cursor:pointer}#lista small{color:var(--mut)}</style>
+  <form id="form" hidden>
+    <strong id="ftit"></strong>
+    <input id="etq" autocomplete="off" required>
+    <input id="nota" autocomplete="off" placeholder="Nota: año, parroquia, escribano (opcional)">
+    <button>Registrar</button><button type="button" id="deshacer">Deshacer trazo</button><button type="button" id="cancelar">Cancelar</button>
+  </form>
+  <h2 class="sec">Marcas de esta foto</h2>
+  <ul id="lista"></ul>
+</main>
+<section id="alf" hidden>
+  <style>#alf{padding:0 12px 24px}#q{width:100%;margin:6px 0}.grid{display:flex;flex-wrap:wrap;gap:10px}.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;max-width:100%}.tile canvas{max-width:100%;height:80px;object-fit:contain;display:block;margin:0 auto 4px}.tile small{display:block;color:var(--mut)}</style>
+  <input id="q" type="search" placeholder="Buscar letra, palabra o nota…">
+  <h2 class="sec">Letras</h2><div class="grid" id="gL"></div>
+  <h2 class="sec">Palabras</h2><div class="grid" id="gP"></div>
+</section>
+<script>
+const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg';
+let fotos=[],marcas=[],actual=null,tool='mover',draft=[],z=1,x=0,y=0;
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const aviso=t=>$('aviso').textContent=t;
+const foto=()=>fotos.find(f=>f.id===actual);
+
+function aplicar(){ $('stage').style.transform=`translate(${x}px,${y}px) scale(${z})`; }
+function ajustar(){ const f=foto(); if(!f)return; const v=$('view'); z=Math.min(v.clientWidth/f.w,v.clientHeight/f.h); x=(v.clientWidth-f.w*z)/2; y=(v.clientHeight-f.h*z)/2; aplicar(); pintar(); }
+function zoom(k,cx,cy){ const v=$('view'); cx??=v.clientWidth/2; cy??=v.clientHeight/2; const n=Math.min(20,Math.max(.03,z*k)); x=cx-(cx-x)*n/z; y=cy-(cy-y)*n/z; z=n; aplicar(); }
+
+function linea(pts,color,w,op){ const p=document.createElementNS(NS,'polyline'); p.setAttribute('points',pts.map(a=>a.join(',')).join(' '));
+  Object.entries({fill:'none',stroke:color,'stroke-width':w,'stroke-linecap':'round','stroke-linejoin':'round',opacity:op}).forEach(([k,v])=>p.setAttribute(k,v)); $('svg').append(p); }
+// Cada trazo se guarda como [x1,y1,x2,y2,...] en pixeles de la foto
+const pares=s=>{const r=[];for(let i=0;i<s.length;i+=2)r.push([s[i],s[i+1]]);return r};
+function grosor(){ const f=foto(); return f?Math.max(2,f.w/500):2; }
+function pintar(){
+  $('svg').replaceChildren(); const w=grosor();
+  if($('ver').checked) marcas.filter(m=>m.foto===actual).forEach(m=>m.trazos.forEach(t=>linea(pares(t.p),m.tipo==='letra'?'#d6336c':'#1c7ed6',w,.75)));
+  draft.forEach(t=>linea(pares(t.p),tool==='sub'?'#1c7ed6':'#f08c00',w,.9));
+}
+function caja(m){ let a=1e9,b=1e9,c=-1e9,d=-1e9; m.trazos.forEach(t=>pares(t.p).forEach(([px,py])=>{a=Math.min(a,px);b=Math.min(b,py);c=Math.max(c,px);d=Math.max(d,py)}));
+  const f=fotos.find(f=>f.id===m.foto), pad=f.w/150; a-=pad;c+=pad;d+=pad;b-=pad;
+  if(m.tipo==='palabra') b-=Math.max((c-a)*.35,f.h/50); // la palabra queda arriba del subrayado
+  a=Math.max(0,a);b=Math.max(0,b); return [a,b,Math.min(f.w,c)-a,Math.min(f.h,d)-b]; }
+
+function lista(){
+  const ul=$('lista'); ul.replaceChildren();
+  const ms=marcas.filter(m=>m.foto===actual);
+  if(!ms.length){const li=document.createElement('li');li.textContent='Aún no hay marcas.';ul.append(li);}
+  ms.forEach(m=>{ const li=document.createElement('li'),s=document.createElement('span'),n=document.createElement('small'),b=document.createElement('button');
+    s.textContent=(m.tipo==='letra'?'✏️ ':'〰️ ')+m.etq+' '; n.textContent=m.nota||''; s.append(n); s.onclick=()=>ir(m);
+    b.textContent='Borrar'; b.onclick=async()=>{ if(!b.dataset.ok){b.dataset.ok=1;b.textContent='¿Seguro?';return;}
+      try{ await escribir('marcas',s=>s.delete(m.id)); marcas=marcas.filter(o=>o.id!==m.id); lista(); pintar(); }catch(e){aviso('No se pudo borrar. Intenta de nuevo.')} };
+    li.append(s,b); ul.append(li); });
+}
+function ir(m){ verAlf(false); const go=()=>{ const [a,b,w,h]=caja(m),v=$('view'); z=Math.min(20,Math.min(v.clientWidth/w,v.clientHeight/h)*.6); x=v.clientWidth/2-(a+w/2)*z; y=v.clientHeight/2-(b+h/2)*z; aplicar(); $('ver').checked=true; pintar(); v.scrollIntoView({block:'center'}); };
+  m.foto===actual?go():abrir(m.foto,go); }
+
+function selector(){ const s=$('fotos'); s.replaceChildren(...fotos.map(f=>new Option(f.nombre,f.id))); if(actual)s.value=actual; s.hidden=!fotos.length; }
+function abrir(id,luego){ actual=id; cerrarForm(); const f=foto(); selector(); lista(); $('vacio').hidden=!!f; const im=$('img'); if(!f)return;
+  im.onload=()=>{ im.hidden=false; (luego||ajustar)(); }; im.onerror=()=>aviso('No se pudo cargar la foto.');
+  im.width=f.w; im.height=f.h; $('svg').setAttribute('width',f.w); $('svg').setAttribute('height',f.h); im.src=f.url; }
+
+$('subir').onclick=()=>$('file').click();
+$('file').onchange=async e=>{ const file=e.target.files[0]; e.target.value=''; if(!file)return; aviso('Subiendo foto…');
+  try{ const bmp=await createImageBitmap(file), k=Math.min(1,4000/Math.max(bmp.width,bmp.height)), c=document.createElement('canvas');
+    c.width=Math.round(bmp.width*k); c.height=Math.round(bmp.height*k); c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+    const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.9));
+    const f={id:uid(),nombre:file.name,w:c.width,h:c.height,t:Date.now()};
+    await escribir('fotos',s=>s.put({...f,blob})); f.url=URL.createObjectURL(blob); aviso('Foto guardada.');
+    fotos.push(f); verAlf(false); abrir(f.id);
+  }catch(err){ aviso('No se pudo subir la imagen. Prueba con un JPG o PNG.'); } };
+$('fotos').onchange=e=>abrir(e.target.value);
+
+function setTool(t){ if(t!==tool&&draft.length)cerrarForm(); tool=t; document.querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t)); $('view').style.cursor=t==='mover'?'grab':'crosshair'; }
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>setTool(b.dataset.t));
+$('mas').onclick=()=>zoom(1.4); $('menos').onclick=()=>zoom(1/1.4); $('ajustar').onclick=ajustar; $('ver').onchange=pintar;
+
+const view=$('view'), punteros=new Map(); let trazando=null, pinza=false;
+const pos=e=>{const r=view.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]};
+const enFoto=([a,b])=>{const f=foto();return [Math.round(Math.min(f.w,Math.max(0,(a-x)/z))),Math.round(Math.min(f.h,Math.max(0,(b-y)/z)))]};
+view.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0015),...pos(e))},{passive:false});
+view.onpointerdown=e=>{ if(!foto())return; view.setPointerCapture(e.pointerId); punteros.set(e.pointerId,pos(e));
+  if(punteros.size>1){ pinza=true; if(trazando){draft.pop();trazando=null;pintar();} return; }
+  if(tool!=='mover'&&e.button===0){ trazando={p:enFoto(pos(e))}; draft.push(trazando); } };
+view.onpointermove=e=>{ const ant=punteros.get(e.pointerId); if(!ant)return; const p=pos(e);
+  if(punteros.size===2){ const o=[...punteros].find(([k])=>k!==e.pointerId)[1];
+    const d0=Math.hypot(ant[0]-o[0],ant[1]-o[1]), d1=Math.hypot(p[0]-o[0],p[1]-o[1]);
+    x+=(p[0]-ant[0])/2; y+=(p[1]-ant[1])/2; if(d0>0)zoom(d1/d0,(p[0]+o[0])/2,(p[1]+o[1])/2); else aplicar(); }
+  else if(trazando){ trazando.p.push(...enFoto(p)); pintar(); }
+  else if(!pinza){ x+=p[0]-ant[0]; y+=p[1]-ant[1]; aplicar(); }
+  punteros.set(e.pointerId,p); };
+view.onpointerup=view.onpointercancel=e=>{ punteros.delete(e.pointerId);
+  if(trazando){ if(trazando.p.length<4) draft.pop(); trazando=null; pintar(); if(draft.length) abrirForm(); }
+  if(!punteros.size) pinza=false; };
+
+function abrirForm(){ const l=tool==='trazo'; $('ftit').textContent=l?'¿Qué letra es?':'¿Qué palabra es?'; $('etq').placeholder=l?'Ej. h, s larga, Mª':'Ej. hijo, bautizado (o "?" si dudas)'; $('form').hidden=false; }
+function cerrarForm(){ draft=[]; trazando=null; $('form').hidden=true; $('form').reset(); pintar(); }
+$('cancelar').onclick=cerrarForm;
+$('deshacer').onclick=()=>{ draft.pop(); pintar(); if(!draft.length)$('form').hidden=true; };
+let guardando=false;
+$('form').onsubmit=async e=>{ e.preventDefault(); if(guardando||!draft.length||!$('etq').value.trim())return; guardando=true;
+  const m={foto:actual,tipo:tool==='sub'?'palabra':'letra',etq:$('etq').value.trim(),nota:$('nota').value.trim(),trazos:draft,t:Date.now()}, id=uid();
+  try{ await escribir('marcas',s=>s.put({id,...m})); marcas.push({id,...m}); cerrarForm(); lista(); aviso('Marca registrada.'); }
+  catch(err){ aviso('No se pudo guardar. Intenta de nuevo.'); } guardando=false; };
+
+const cache={};
+const imagen=f=>cache[f.id]??=new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=f.url});
+function alfabeto(){
+  const q=$('q').value.trim().toLowerCase();
+  for(const [tipo,g] of [['letra','gL'],['palabra','gP']]){
+    const ms=marcas.filter(m=>m.tipo===tipo&&fotos.some(f=>f.id===m.foto)&&(m.etq+' '+(m.nota||'')).toLowerCase().includes(q)).sort((a,b)=>a.etq.localeCompare(b.etq,'es'));
+    $(g).replaceChildren(); if(!ms.length)$(g).textContent='Nada todavía.';
+    ms.forEach(m=>{ const t=document.createElement('button'),c=document.createElement('canvas'),n=document.createElement('strong'),s=document.createElement('small'); t.className='tile';
+      const [a,b,w,h]=caja(m), k=160/h; c.width=Math.max(1,w*k); c.height=160; n.textContent=m.etq; s.textContent=m.nota||''; t.append(c,n,s); t.onclick=()=>ir(m); $(g).append(t);
+      imagen(fotos.find(f=>f.id===m.foto)).then(i=>c.getContext('2d').drawImage(i,a,b,w,h,0,0,c.width,c.height)).catch(()=>{}); });
+  }
+}
+function verAlf(s){ $('alf').hidden=!s; $('editor').hidden=s; $('verAlf').setAttribute('aria-pressed',s); if(s)alfabeto(); }
+$('verAlf').onclick=()=>verAlf($('alf').hidden);
+$('q').oninput=alfabeto;
+
+const pedir=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+let base;
+const tienda=(n,modo)=>base.transaction(n,modo).objectStore(n);
+const escribir=(n,op)=>new Promise((ok,no)=>{const t=base.transaction(n,'readwrite');op(t.objectStore(n));t.oncomplete=ok;t.onerror=t.onabort=()=>no(t.error)});
+async function cargar(){
+  const [a,b]=await Promise.all([pedir(tienda('fotos').getAll()),pedir(tienda('marcas').getAll())]);
+  fotos.forEach(f=>URL.revokeObjectURL(f.url));
+  fotos=a.map(f=>({...f,url:URL.createObjectURL(f.blob)})).sort((p,q)=>p.t-q.t); marcas=b;
+  if(fotos.length) abrir(fotos.at(-1).id); else { selector(); lista(); }
+}
+const aData=blob=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(blob)});
+$('exportar').onclick=async()=>{ try{ aviso('Preparando respaldo…');
+  const fs=await pedir(tienda('fotos').getAll()), ms=await pedir(tienda('marcas').getAll());
+  for(const f of fs){ f.data=await aData(f.blob); delete f.blob; }
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify({fotos:fs,marcas:ms})],{type:'application/json'}));
+  a.download='paleografia-'+new Date().toLocaleDateString('sv')+'.json'; a.click(); aviso('Respaldo creado. Guárdalo en un lugar seguro.');
+}catch(e){ aviso('No se pudo crear el respaldo.'); } };
+$('importar').onclick=()=>$('rfile').click();
+$('rfile').onchange=async e=>{ const file=e.target.files[0]; e.target.value=''; if(!file)return; try{
+  const d=JSON.parse(await file.text());
+  const fs=await Promise.all(d.fotos.map(async({data,...f})=>({...f,blob:await (await fetch(data)).blob()})));
+  await escribir('fotos',s=>fs.forEach(f=>s.put(f))); await escribir('marcas',s=>d.marcas.forEach(m=>s.put(m)));
+  await cargar(); aviso('Respaldo restaurado.');
+}catch(err){ aviso('Ese archivo no es un respaldo válido.'); } };
+
+(async()=>{
+  $('subir').disabled=true; selector(); lista();
+  try{
+    const r=indexedDB.open('paleografia',1);
+    r.onupgradeneeded=()=>{r.result.createObjectStore('fotos',{keyPath:'id'});r.result.createObjectStore('marcas',{keyPath:'id'})};
+    base=await pedir(r); await cargar(); navigator.storage?.persist?.();
+    $('subir').disabled=false; aviso('Consejo: acércate, traza sobre una letra y regístrala.');
+  }catch(e){ aviso('Este navegador no permite guardar. Prueba fuera del modo privado.'); }
+})();
+if('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
